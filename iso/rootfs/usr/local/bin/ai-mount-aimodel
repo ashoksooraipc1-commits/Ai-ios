@@ -1,0 +1,78 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+QUIET="${1:-}"
+MOUNT_DIR="/mnt/aimodel"
+DEV_FILE="/run/e41-aimodel-dev"
+
+log() {
+  if [ "$QUIET" != "--quiet" ]; then
+    echo "$@"
+  fi
+}
+
+mkdir -p "$MOUNT_DIR"
+
+# Already mounted?
+if mountpoint -q "$MOUNT_DIR"; then
+  mkdir -p "$MOUNT_DIR/models" "$MOUNT_DIR/config"
+  log "OK: aimodel drive already ready at $MOUNT_DIR"
+  exit 0
+fi
+
+# Strictly find ONLY the partition labeled "aimodel" (case-insensitive).
+# Never touch C: (Windows), D: (data), or any other partition.
+FOUND_DEV=""
+while IFS= read -r dev; do
+  [ -b "$dev" ] || continue
+  lbl="$(blkid -s LABEL -o value "$dev" 2>/dev/null || true)"
+  lbl_lower="$(echo "$lbl" | tr '[:upper:]' '[:lower:]')"
+  if [ "$lbl_lower" = "aimodel" ]; then
+    FOUND_DEV="$dev"
+    break
+  fi
+done < <(lsblk -lnpo NAME,TYPE | awk '$2=="part"{print $1}')
+
+if [ -z "$FOUND_DEV" ]; then
+  rm -f "$DEV_FILE"
+  log "NOTICE: 'aimodel' partition innum kidaikkala."
+  log "C: matrum D: drive-a naanga thodave maattom (100% safe)."
+  log "Temporary RAM mode-la /tmp/aimodel use pannrom."
+  mkdir -p /tmp/aimodel/models /tmp/aimodel/config
+  exit 1
+fi
+
+FSTYPE="$(blkid -s TYPE -o value "$FOUND_DEV" 2>/dev/null || true)"
+log "Found aimodel partition: $FOUND_DEV ($FSTYPE)"
+
+MOUNTED="0"
+if [ "$FSTYPE" = "ntfs" ]; then
+  if mount -t ntfs-3g -o rw,big_writes,utf8 "$FOUND_DEV" "$MOUNT_DIR" 2>/dev/null; then
+    MOUNTED="1"
+  fi
+elif [ -n "$FSTYPE" ]; then
+  if mount -o rw "$FOUND_DEV" "$MOUNT_DIR" 2>/dev/null; then
+    MOUNTED="1"
+  fi
+fi
+
+if [ "$MOUNTED" = "1" ]; then
+  mkdir -p "$MOUNT_DIR/models" "$MOUNT_DIR/config"
+  echo "$FOUND_DEV" > "$DEV_FILE"
+  log "OK: aimodel mounted safely at $MOUNT_DIR (Windows C: & D: untouched)."
+  exit 0
+fi
+
+# Fallback if NTFS is dirty (Windows Fast Startup / Hibernation left it locked)
+if [ "$FSTYPE" = "ntfs" ]; then
+  log "WARNING: Windows Fast Startup / Hibernation nala NTFS lock aagiruku."
+  log "Windows-la Restart (Shut down illa) pannitu boot pannunga — safe mode-la mount pannrom."
+  if mount -t ntfs-3g -o ro,utf8 "$FOUND_DEV" "$MOUNT_DIR" 2>/dev/null; then
+    echo "$FOUND_DEV (read-only)" > "$DEV_FILE"
+    exit 2
+  fi
+fi
+
+rm -f "$DEV_FILE"
+mkdir -p /tmp/aimodel/models /tmp/aimodel/config
+exit 1

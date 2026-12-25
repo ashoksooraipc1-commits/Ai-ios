@@ -1,0 +1,115 @@
+name: Build E41 AI OS ISO
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    paths:
+      - "iso/**"
+      - ".github/workflows/build-iso.yml"
+  workflow_dispatch:
+    inputs:
+      rebuild_llama:
+        description: "Rebuild llama.cpp from latest source (true/false)"
+        required: false
+        default: "false"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-iso-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-iso:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install host ISO build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            debootstrap \
+            squashfs-tools \
+            xorriso \
+            grub-pc-bin \
+            grub-efi-amd64-bin \
+            grub-common \
+            mtools \
+            dosfstools \
+            cmake \
+            build-essential \
+            git \
+            ca-certificates \
+            curl \
+            rsync
+
+      - name: Cache llama.cpp build (Lenovo E41-15 CPU flags)
+        id: cache-llama
+        if: ${{ github.event.inputs.rebuild_llama != 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: .cache/llama-bin
+          key: llama-e41-avx-f16c-noavx2-v1-${{ hashFiles('iso/build-llama.sh') }}
+
+      - name: Build llama.cpp (CPU only, Lenovo E41-15 exact flags)
+        env:
+          GGML_NATIVE: "OFF"
+          GGML_AVX: "ON"
+          GGML_F16C: "ON"
+          GGML_AVX2: "OFF"
+          GGML_FMA: "OFF"
+          GGML_BMI2: "OFF"
+        run: |
+          if [ ! -x ".cache/llama-bin/llama-cli" ]; then
+            chmod +x iso/build-llama.sh
+            ./iso/build-llama.sh .cache/llama-bin
+          else
+            echo "Using cached llama-cli binary."
+          fi
+          ls -lh .cache/llama-bin/
+
+      - name: Build Debian 12 bootable ISO
+        run: |
+          chmod +x iso/build-iso.sh
+          sudo ./iso/build-iso.sh .cache/llama-bin dist-iso
+          ls -lh dist-iso/
+          sha256sum dist-iso/*.iso | tee dist-iso/SHA256SUMS.txt
+
+      - name: Upload ISO as GitHub Release (direct .iso download)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: "E41 AI OS (Latest ISO)"
+          prerelease: false
+          make_latest: "true"
+          body: |
+            ## E41 AI OS — Debian 12 Minimal (Black Terminal, Tanglish Menu)
+
+            **Hardware target:** Lenovo E41-15 (AMD Radeon R4, ~7 GB usable RAM)
+            **llama.cpp CPU flags:** `GGML_NATIVE=OFF`, `GGML_AVX=ON`, `GGML_F16C=ON`, `GGML_AVX2=OFF`, `GGML_FMA=OFF`, `GGML_BMI2=OFF` (CPU-only)
+
+            ### How to use (Tanglish)
+            1. Kela irukura **`e41-ai-os-debian12.iso`** file-a direct-a download pannunga (zip extract panna thevai illa!).
+            2. Rufus / Ventoy / BalenaEtcher moolama pendrive-la flash pannunga.
+            3. Windows-la C: drive-la irundhu 30 GB pirichu, **NTFS** format panni **`aimodel`** (small letters, no space) nu peru vainga.
+            4. Pendrive-la irundhu boot pannunga — neradiya black Tanglish terminal menu open aagum!
+          files: |
+            dist-iso/e41-ai-os-debian12.iso
+            dist-iso/SHA256SUMS.txt
+
+      - name: Upload ISO Artifact (backup download, 7 days)
+        uses: actions/upload-artifact@v4
+        with:
+          name: e41-ai-os-debian12-iso
+          path: |
+            dist-iso/e41-ai-os-debian12.iso
+            dist-iso/SHA256SUMS.txt
+          retention-days: 7
+          if-no-files-found: error

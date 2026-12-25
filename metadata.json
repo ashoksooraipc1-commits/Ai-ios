@@ -1,0 +1,6 @@
+{
+  "name": "E41 AI OS",
+  "description": "Minimal Debian 12 black-terminal AI OS builder for Lenovo E41-15 with llama.cpp, Tanglish menu, 5 curated GGUF models, and GitHub Actions cloud ISO builds.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
