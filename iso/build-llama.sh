@@ -41,16 +41,56 @@ cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
   -DGGML_METAL=OFF \
   -DLLAMA_BUILD_TESTS=OFF \
   -DLLAMA_BUILD_EXAMPLES=ON \
+  -DLLAMA_BUILD_TOOLS=ON \
   -DLLAMA_BUILD_SERVER=OFF \
   -DLLAMA_CURL=OFF
 
-cmake --build "$BUILD_DIR" --config Release --target llama-cli -j"$(nproc)"
+# llama.cpp v1.2+ replaced standalone llama-cli with unified llama-app (llama).
+# Detect whichever target exists in this revision so builds never break.
+HELP_OUT="$(cmake --build "$BUILD_DIR" --target help 2>/dev/null || true)"
+if printf '%s\n' "$HELP_OUT" | grep -qE '^\s*\.\.\.\s+llama-cli\s*$'; then
+  echo "Building target: llama-cli"
+  cmake --build "$BUILD_DIR" --config Release --target llama-cli -j"$(nproc)"
+elif printf '%s\n' "$HELP_OUT" | grep -qE '^\s*\.\.\.\s+llama-app\s*$'; then
+  echo "Building target: llama-app (unified llama binary)"
+  cmake --build "$BUILD_DIR" --config Release --target llama-app -j"$(nproc)"
+else
+  echo "Building full release targets..."
+  cmake --build "$BUILD_DIR" --config Release -j"$(nproc)"
+fi
 
-# Copy llama-cli binary and any generated shared libraries if present
-cp "$BUILD_DIR/bin/llama-cli" "$OUT_DIR/llama-cli"
-chmod +x "$OUT_DIR/llama-cli"
+echo "=== Available binaries in $BUILD_DIR/bin ==="
+ls -lh "$BUILD_DIR/bin/" || true
+
+# Copy built executables and any shared libraries
+for bin_name in llama-cli llama llama-app; do
+  if [ -x "$BUILD_DIR/bin/$bin_name" ]; then
+    cp "$BUILD_DIR/bin/$bin_name" "$OUT_DIR/$bin_name"
+    chmod +x "$OUT_DIR/$bin_name"
+    strip "$OUT_DIR/$bin_name" || true
+  fi
+done
 find "$BUILD_DIR" -name "*.so*" -type f -exec cp -P {} "$OUT_DIR/" \; || true
-strip "$OUT_DIR/llama-cli" || true
+
+# If only the unified binary (llama / llama-app) exists, create a llama-cli wrapper
+if [ ! -x "$OUT_DIR/llama-cli" ]; then
+  if [ -x "$OUT_DIR/llama" ]; then
+    cat > "$OUT_DIR/llama-cli" <<'WRAPPER'
+#!/bin/sh
+exec /opt/llama/llama cli "$@"
+WRAPPER
+    chmod +x "$OUT_DIR/llama-cli"
+  elif [ -x "$OUT_DIR/llama-app" ]; then
+    cat > "$OUT_DIR/llama-cli" <<'WRAPPER'
+#!/bin/sh
+exec /opt/llama/llama-app cli "$@"
+WRAPPER
+    chmod +x "$OUT_DIR/llama-cli"
+  else
+    echo "ERROR: No llama-cli / llama / llama-app binary found in $BUILD_DIR/bin!"
+    exit 1
+  fi
+fi
 
 # Record exact flags for inspection inside the OS
 cat > "$OUT_DIR/BUILD_INFO.txt" <<EOF

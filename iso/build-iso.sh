@@ -94,6 +94,7 @@ apt-get install -y --no-install-recommends \
   less \
   libgomp1 \
   libstdc++6 \
+  libssl3 \
   grub-pc-bin \
   grub-efi-amd64-bin \
   grub-common \
