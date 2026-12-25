@@ -79,6 +79,7 @@ jobs:
         run: |
           chmod +x iso/build-iso.sh
           sudo ./iso/build-iso.sh .cache/llama-bin dist-iso
+          sudo chown -R "$(id -u):$(id -g)" dist-iso
           ls -lh dist-iso/
           sha256sum dist-iso/*.iso | tee dist-iso/SHA256SUMS.txt
 
