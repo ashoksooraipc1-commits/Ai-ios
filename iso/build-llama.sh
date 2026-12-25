@@ -42,7 +42,7 @@ cmake -S "$SRC_DIR" -B "$BUILD_DIR" \
   -DLLAMA_BUILD_TESTS=OFF \
   -DLLAMA_BUILD_EXAMPLES=ON \
   -DLLAMA_BUILD_TOOLS=ON \
-  -DLLAMA_BUILD_SERVER=OFF \
+  -DLLAMA_BUILD_SERVER=ON \
   -DLLAMA_CURL=OFF
 
 # llama.cpp v1.2+ replaced standalone llama-cli with unified llama-app (llama).
