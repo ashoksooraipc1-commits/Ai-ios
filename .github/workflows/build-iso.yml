@@ -23,13 +23,91 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  build-llama:
+    runs-on: ubuntu-24.04
+    container: debian:bookworm
+    timeout-minutes: 30
+
+    steps:
+      - name: Install Debian 12 build dependencies
+        run: |
+          apt-get update
+          apt-get install -y --no-install-recommends \
+            cmake \
+            build-essential \
+            git \
+            ca-certificates \
+            libssl-dev \
+            libgomp1 \
+            tar \
+            gzip
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Debian 12 llama.cpp build (Lenovo E41-15 CPU flags)
+        if: ${{ github.event.inputs.rebuild_llama != 'true' }}
+        uses: actions/cache@v4
+        with:
+          path: .cache/llama-bin
+          key: llama-e41-bookworm-v2-${{ hashFiles('iso/build-llama.sh') }}
+
+      - name: Build llama.cpp inside Debian 12 (exact GLIBC 2.36 match)
+        env:
+          GGML_NATIVE: "OFF"
+          GGML_AVX: "ON"
+          GGML_F16C: "ON"
+          GGML_AVX2: "OFF"
+          GGML_FMA: "OFF"
+          GGML_BMI2: "OFF"
+        run: |
+          if [ ! -x ".cache/llama-bin/llama-cli" ]; then
+            chmod +x iso/build-llama.sh
+            ./iso/build-llama.sh .cache/llama-bin
+          else
+            echo "Using cached Debian 12 llama-cli binary."
+          fi
+          ls -lh .cache/llama-bin/
+          # Verify binary runs cleanly on Debian 12 (GLIBC 2.36)
+          if [ -x ".cache/llama-bin/llama" ]; then
+            /bin/sh -c 'ldd .cache/llama-bin/llama'
+          elif [ -x ".cache/llama-bin/llama-app" ]; then
+            /bin/sh -c 'ldd .cache/llama-bin/llama-app'
+          else
+            /bin/sh -c 'ldd .cache/llama-bin/llama-cli'
+          fi
+          mkdir -p dist-llama
+          tar -czf dist-llama/llama-debian12.tar.gz -C .cache/llama-bin .
+
+      - name: Upload llama-bin artifact for ISO job & quick patch
+        uses: actions/upload-artifact@v4
+        with:
+          name: llama-debian12-bin
+          path: |
+            .cache/llama-bin/
+            dist-llama/llama-debian12.tar.gz
+          retention-days: 7
+          if-no-files-found: error
+
   build-iso:
+    needs: build-llama
     runs-on: ubuntu-24.04
     timeout-minutes: 45
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Download Debian 12 llama.cpp binary
+        uses: actions/download-artifact@v4
+        with:
+          name: llama-debian12-bin
+          path: .
+
+      - name: Restore executable permissions on llama binaries
+        run: |
+          chmod +x .cache/llama-bin/* || true
+          ls -lh .cache/llama-bin/ dist-llama/
 
       - name: Install host ISO build tools
         run: |
@@ -43,66 +121,41 @@ jobs:
             grub-common \
             mtools \
             dosfstools \
-            cmake \
-            build-essential \
-            git \
             ca-certificates \
             curl \
             rsync
-
-      - name: Cache llama.cpp build (Lenovo E41-15 CPU flags)
-        id: cache-llama
-        if: ${{ github.event.inputs.rebuild_llama != 'true' }}
-        uses: actions/cache@v4
-        with:
-          path: .cache/llama-bin
-          key: llama-e41-avx-f16c-noavx2-v1-${{ hashFiles('iso/build-llama.sh') }}
-
-      - name: Build llama.cpp (CPU only, Lenovo E41-15 exact flags)
-        env:
-          GGML_NATIVE: "OFF"
-          GGML_AVX: "ON"
-          GGML_F16C: "ON"
-          GGML_AVX2: "OFF"
-          GGML_FMA: "OFF"
-          GGML_BMI2: "OFF"
-        run: |
-          if [ ! -x ".cache/llama-bin/llama-cli" ]; then
-            chmod +x iso/build-llama.sh
-            ./iso/build-llama.sh .cache/llama-bin
-          else
-            echo "Using cached llama-cli binary."
-          fi
-          ls -lh .cache/llama-bin/
 
       - name: Build Debian 12 bootable ISO
         run: |
           chmod +x iso/build-iso.sh
           sudo ./iso/build-iso.sh .cache/llama-bin dist-iso
           sudo chown -R "$(id -u):$(id -g)" dist-iso
+          cp dist-llama/llama-debian12.tar.gz dist-iso/
           ls -lh dist-iso/
-          sha256sum dist-iso/*.iso | tee dist-iso/SHA256SUMS.txt
+          sha256sum dist-iso/*.iso dist-iso/*.tar.gz | tee dist-iso/SHA256SUMS.txt
 
-      - name: Upload ISO as GitHub Release (direct .iso download)
+      - name: Upload ISO + Quick-Fix Binary to GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
-          name: "E41 AI OS (Latest ISO)"
+          name: "E41 AI OS (Latest ISO + Debian 12 llama.cpp Fix)"
           prerelease: false
           make_latest: "true"
           body: |
-            ## E41 AI OS — Debian 12 Minimal (Black Terminal, Tanglish Menu)
+            ## E41 AI OS — Debian 12 Minimal (GLIBC 2.36 Fixed!)
 
             **Hardware target:** Lenovo E41-15 (AMD Radeon R4, ~7 GB usable RAM)
+            **Build environment:** `debian:bookworm` container (exact GLIBC 2.36 / GCC 12 match — NO `GLIBC_2.38 not found` error!)
             **llama.cpp CPU flags:** `GGML_NATIVE=OFF`, `GGML_AVX=ON`, `GGML_F16C=ON`, `GGML_AVX2=OFF`, `GGML_FMA=OFF`, `GGML_BMI2=OFF` (CPU-only)
 
-            ### How to use (Tanglish)
-            1. Kela irukura **`e41-ai-os-debian12.iso`** file-a direct-a download pannunga (zip extract panna thevai illa!).
-            2. Rufus / Ventoy / BalenaEtcher moolama pendrive-la flash pannunga.
-            3. Windows-la C: drive-la irundhu 30 GB pirichu, **NTFS** format panni **`aimodel`** (small letters, no space) nu peru vainga.
-            4. Pendrive-la irundhu boot pannunga — neradiya black Tanglish terminal menu open aagum!
+            ### Already installed? Quick 1-command fix (NO reinstall, models safe!)
+            Open **Menu 6 (Terminal Shell)** and run:
+            ```bash
+            curl -fL "https://github.com/${{ github.repository }}/releases/download/latest/llama-debian12.tar.gz" | tar -xz -C /opt/llama/ && chmod +x /opt/llama/* && exit
+            ```
           files: |
             dist-iso/e41-ai-os-debian12.iso
+            dist-iso/llama-debian12.tar.gz
             dist-iso/SHA256SUMS.txt
 
       - name: Upload ISO Artifact (backup download, 7 days)
@@ -111,6 +164,7 @@ jobs:
           name: e41-ai-os-debian12-iso
           path: |
             dist-iso/e41-ai-os-debian12.iso
+            dist-iso/llama-debian12.tar.gz
             dist-iso/SHA256SUMS.txt
           retention-days: 7
           if-no-files-found: error
