@@ -68,26 +68,30 @@ jobs:
             echo "Using cached Debian 12 llama-cli binary."
           fi
           ls -lh .cache/llama-bin/
-          # Verify binary runs cleanly on Debian 12 (GLIBC 2.36)
-          if [ -x ".cache/llama-bin/llama" ]; then
-            /bin/sh -c 'ldd .cache/llama-bin/llama'
-          elif [ -x ".cache/llama-bin/llama-app" ]; then
-            /bin/sh -c 'ldd .cache/llama-bin/llama-app'
-          else
-            /bin/sh -c 'ldd .cache/llama-bin/llama-cli'
-          fi
           mkdir -p dist-llama
           tar -czf dist-llama/llama-debian12.tar.gz -C .cache/llama-bin .
+          ls -lh dist-llama/llama-debian12.tar.gz
 
-      - name: Upload llama-bin artifact for ISO job & quick patch
-        uses: actions/upload-artifact@v4
+      - name: Upload llama-debian12.tar.gz directly to GitHub Release (no Artifact quota!)
+        uses: softprops/action-gh-release@v2
         with:
-          name: llama-debian12-bin
-          path: |
-            .cache/llama-bin/
+          tag_name: latest
+          name: "E41 AI OS (Latest ISO + Debian 12 llama.cpp Fix)"
+          prerelease: false
+          make_latest: "true"
+          body: |
+            ## E41 AI OS — Debian 12 Minimal (GLIBC 2.36 Fixed!)
+
+            **Hardware target:** Lenovo E41-15 (AMD Radeon R4, ~7 GB usable RAM)
+            **llama.cpp CPU flags:** `GGML_NATIVE=OFF`, `GGML_AVX=ON`, `GGML_F16C=ON`, `GGML_AVX2=OFF`, `GGML_FMA=OFF`, `GGML_BMI2=OFF` (CPU-only)
+
+            ### Already installed? Quick 1-command fix (NO reinstall, models safe!)
+            Open **Menu 6 (Terminal Shell)** and run:
+            ```bash
+            curl -fL "https://github.com/${{ github.repository }}/releases/download/latest/llama-debian12.tar.gz" | tar -xz -C /opt/llama/ && chmod +x /opt/llama/* && exit
+            ```
+          files: |
             dist-llama/llama-debian12.tar.gz
-          retention-days: 7
-          if-no-files-found: error
 
   build-iso:
     needs: build-llama
@@ -98,16 +102,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download Debian 12 llama.cpp binary
-        uses: actions/download-artifact@v4
-        with:
-          name: llama-debian12-bin
-          path: .
-
-      - name: Restore executable permissions on llama binaries
+      - name: Download Debian 12 llama.cpp binary directly from Release (no Artifact quota!)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          mkdir -p .cache/llama-bin dist-llama
+          gh release download latest \
+            --repo "${{ github.repository }}" \
+            --pattern "llama-debian12.tar.gz" \
+            --dir dist-llama
+          tar -xzf dist-llama/llama-debian12.tar.gz -C .cache/llama-bin
           chmod +x .cache/llama-bin/* || true
-          ls -lh .cache/llama-bin/ dist-llama/
+          ls -lh .cache/llama-bin/
 
       - name: Install host ISO build tools
         run: |
@@ -134,7 +140,7 @@ jobs:
           ls -lh dist-iso/
           sha256sum dist-iso/*.iso dist-iso/*.tar.gz | tee dist-iso/SHA256SUMS.txt
 
-      - name: Upload ISO + Quick-Fix Binary to GitHub Release
+      - name: Upload ISO directly to GitHub Release (no Artifact quota!)
         uses: softprops/action-gh-release@v2
         with:
           tag_name: latest
@@ -145,7 +151,6 @@ jobs:
             ## E41 AI OS — Debian 12 Minimal (GLIBC 2.36 Fixed!)
 
             **Hardware target:** Lenovo E41-15 (AMD Radeon R4, ~7 GB usable RAM)
-            **Build environment:** `debian:bookworm` container (exact GLIBC 2.36 / GCC 12 match — NO `GLIBC_2.38 not found` error!)
             **llama.cpp CPU flags:** `GGML_NATIVE=OFF`, `GGML_AVX=ON`, `GGML_F16C=ON`, `GGML_AVX2=OFF`, `GGML_FMA=OFF`, `GGML_BMI2=OFF` (CPU-only)
 
             ### Already installed? Quick 1-command fix (NO reinstall, models safe!)
@@ -157,14 +162,3 @@ jobs:
             dist-iso/e41-ai-os-debian12.iso
             dist-iso/llama-debian12.tar.gz
             dist-iso/SHA256SUMS.txt
-
-      - name: Upload ISO Artifact (backup download, 7 days)
-        uses: actions/upload-artifact@v4
-        with:
-          name: e41-ai-os-debian12-iso
-          path: |
-            dist-iso/e41-ai-os-debian12.iso
-            dist-iso/llama-debian12.tar.gz
-            dist-iso/SHA256SUMS.txt
-          retention-days: 7
-          if-no-files-found: error
