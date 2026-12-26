@@ -11,7 +11,7 @@ if [ -f /etc/e41-installed ]; then
   echo "  ALREADY INSTALLED!"
   echo "========================================"
   echo "Indha OS already 'aimodel' SSD-la install aayiduchu."
-  echo "Pendrive illamale direct-a boot panna mudiyum."
+  echo "BIOS / F12 Boot Menu-la 'E41_AI_OS' select panni boot pannalam."
   exit 0
 fi
 
@@ -21,10 +21,38 @@ echo "  INSTALL E41 AI OS TO 'aimodel' (30GB)"
 echo "========================================"
 echo ""
 
+# 0. Verify all required installer binaries BEFORE touching any disk
+for req_bin in grub-install efibootmgr mkfs.ext4 blkid lsblk; do
+  if ! command -v "$req_bin" >/dev/null 2>&1; then
+    echo "ERROR: Required tool '$req_bin' indha ISO-la illa!"
+    echo "Safety-kaga disk format pannala — oru file kooda maathala."
+    exit 1
+  fi
+done
+
 # 1. Check UEFI vs Legacy BIOS
 if [ ! -d /sys/firmware/efi ]; then
   echo "ERROR: Laptop UEFI mode-la boot aagala (Legacy BIOS detected)."
   echo "BIOS-la UEFI mode ON pannitu Ventoy-la boot pannunga."
+  exit 1
+fi
+
+# 1b. Check Secure Boot BEFORE touching any disk
+SB_STATE="$(python3 -c '
+import glob
+files = sorted(glob.glob("/sys/firmware/efi/efivars/SecureBoot-*"))
+if not files:
+    print("unknown")
+else:
+    data = open(files[0], "rb").read()
+    print("on" if len(data) >= 5 and data[4] == 1 else "off")
+' 2>/dev/null || echo "unknown")"
+
+if [ "$SB_STATE" = "on" ]; then
+  echo "ERROR: BIOS-la Secure Boot ON-la iruku!"
+  echo "First BIOS settings-ku poi Secure Boot = Disabled pannitu,"
+  echo "Ventoy-la boot panni indha installer-a run pannunga."
+  echo "(Safety-kaga disk format pannala — Windows 100% safe!)"
   exit 1
 fi
 
@@ -104,15 +132,36 @@ if [ -z "$LIVE_MEDIUM" ]; then
 fi
 
 # Show exact safety plan in Tanglish + English
+echo "Secure Boot          : ${SB_STATE^^} (OK)"
+echo "GRUB Tool            : $(command -v grub-install) (OK)"
 echo "Target OS Partition  : $AIMODEL_DEV (${AIMODEL_GB} GB, label: aimodel) -> FORMAT as ext4"
 echo "EFI Boot Partition   : $EFI_DEV (FORMAT PANNAMAATTOM — Windows safe!)"
+echo "Windows Boot Order   : #1 Windows Boot Manager (Default)"
+echo "Linux BIOS Entry     : #2 E41_AI_OS (BIOS / F12-la select pannikalam!)"
 echo "Windows C: / D:      : THODAVE MAATTOM (100% Safe)"
 echo ""
+
+# Warn explicitly if downloaded models exist inside aimodel before formatting
+MODEL_COUNT=0
+MODEL_SIZE=""
+if [ -d /mnt/aimodel/models ]; then
+  MODEL_COUNT="$(find /mnt/aimodel/models -maxdepth 1 -type f \( -name '*.gguf' -o -name '*.part' \) 2>/dev/null | wc -l | tr -d ' ')"
+  if [ "$MODEL_COUNT" -gt 0 ]; then
+    MODEL_SIZE="$(du -sh /mnt/aimodel/models 2>/dev/null | awk '{print $1}' || true)"
+  fi
+fi
+
 echo "Mukkiyamaana Kurippu (Warning):"
-echo "  1. '$AIMODEL_DEV' partition-la ippo irukura files (models irundhaa)"
-echo "     format aagum. Config/Wi-Fi password naanga auto-backup eduthuduvom."
-echo "  2. Windows C:, D:, EFI ellame 100% safe-a irukkum."
-echo "  3. Dual-boot GRUB menu varum: E41 AI OS matrum Windows rendume irukkum!"
+echo "  1. '$AIMODEL_DEV' partition ext4-a format aagum (Wi-Fi password & settings"
+echo "     naanga auto-backup eduthu restore panniduvom)."
+if [ "$MODEL_COUNT" -gt 0 ]; then
+  echo "  2. ECHARIKKAI: /mnt/aimodel/models-la ippo $MODEL_COUNT model file ($MODEL_SIZE) iruku!"
+  echo "     Format panna adhu azhiyum (Windows C:/D:-la irundha apram 'Menu 2 -> I' Import pannikalam)."
+else
+  echo "  2. Install mudinja apram 'Menu 2 -> I' vazhiya Windows C:/D: models import pannikalam."
+fi
+echo "  3. Normal-a ON pannina Windows dhaan boot aagum. Linux venumna BIOS / F12-la"
+echo "     'E41_AI_OS' select pannunga!"
 echo ""
 read -r -p "Install start panna 'YES' nu capital letters-la type pannunga: " CONFIRM
 if [ "$CONFIRM" != "YES" ]; then
@@ -174,7 +223,6 @@ if command -v rsync >/dev/null 2>&1; then
     --exclude='/boot/efi/*' \
     / "$TARGET/"
 else
-  # Fallback copy using tar if rsync is missing
   tar --one-file-system \
     --exclude='./proc/*' \
     --exclude='./sys/*' \
@@ -209,13 +257,14 @@ fi
 
 # Write clean /etc/fstab (do NOT auto-mount Windows partitions to stay 100% safe)
 EFI_UUID="$(blkid -s UUID -o value "$EFI_DEV")"
+ROOT_UUID="$(blkid -s UUID -o value "$AIMODEL_DEV")"
 cat > "$TARGET/etc/fstab" <<EOF
-LABEL=aimodel   /           ext4    defaults,noatime          0 1
-UUID=$EFI_UUID  /boot/efi   vfat    defaults,noauto,nofail    0 2
+UUID=$ROOT_UUID   /           ext4    defaults,noatime          0 1
+UUID=$EFI_UUID    /boot/efi   vfat    defaults,noauto,nofail    0 2
 EOF
 
-# 8. Mount EFI (without formatting!) and install GRUB dual-boot
-echo "[5/6] Installing GRUB dual-boot menu (Windows safe)..."
+# 8. Mount EFI (without formatting!) and install GRUB UEFI entry
+echo "[5/6] Installing GRUB bootloader (Windows default-a irukkum)..."
 mount "$EFI_DEV" "$TARGET/boot/efi"
 mount --bind /dev "$TARGET/dev"
 mount --bind /dev/pts "$TARGET/dev/pts"
@@ -225,7 +274,7 @@ if [ -d /sys/firmware/efi/efivars ]; then
   mount --bind /sys/firmware/efi/efivars "$TARGET/sys/firmware/efi/efivars" || true
 fi
 
-# Configure GRUB menu: clean black theme, Windows + E41 AI OS
+# Configure GRUB defaults
 cat > "$TARGET/etc/default/grub" <<'EOF'
 GRUB_DEFAULT=0
 GRUB_TIMEOUT=5
@@ -235,39 +284,30 @@ GRUB_CMDLINE_LINUX=""
 GRUB_DISABLE_OS_PROBER=false
 EOF
 
-# Add guaranteed Windows Boot Manager menu entry if Microsoft EFI exists
-if [ -f "$TARGET/boot/efi/EFI/Microsoft/Boot/bootmgfw.efi" ]; then
-  cat > "$TARGET/etc/grub.d/40_custom" <<EOF
-#!/bin/sh
-exec tail -n +3 \$0
-menuentry "Windows Boot Manager" --class windows --class os {
-    insmod part_gpt
-    insmod fat
-    insmod chain
-    search --no-floppy --fs-uuid --set=root $EFI_UUID
-    chainloader /EFI/Microsoft/Boot/bootmgfw.efi
-}
-EOF
-  chmod +x "$TARGET/etc/grub.d/40_custom"
-fi
-
-# Install GRUB into /EFI/E41_AI_OS (never touches /EFI/Microsoft)
-chroot "$TARGET" grub-install \
+# Install GRUB into /EFI/E41_AI_OS (NEVER touches /EFI/Microsoft!)
+GRUB_NVRAM_OK="1"
+if ! chroot "$TARGET" grub-install \
   --target=x86_64-efi \
   --efi-directory=/boot/efi \
   --bootloader-id=E41_AI_OS \
-  --recheck || {
-    echo "NOTE: efibootmgr NVRAM update fail aana fallback copy pannrom..."
-    chroot "$TARGET" grub-install \
-      --target=x86_64-efi \
-      --efi-directory=/boot/efi \
-      --bootloader-id=E41_AI_OS \
-      --no-nvram \
-      --recheck
-  }
+  --recheck; then
+  GRUB_NVRAM_OK="0"
+  echo "WARNING: BIOS NVRAM entry auto-create aagala — EFI files copy try pannrom..."
+  chroot "$TARGET" grub-install \
+    --target=x86_64-efi \
+    --efi-directory=/boot/efi \
+    --bootloader-id=E41_AI_OS \
+    --no-nvram \
+    --recheck
+fi
+
+# Verify grubx64.efi actually got created!
+if [ ! -s "$TARGET/boot/efi/EFI/E41_AI_OS/grubx64.efi" ]; then
+  echo "ERROR: /boot/efi/EFI/E41_AI_OS/grubx64.efi uruvaagala!"
+  exit 1
+fi
 
 # Write guaranteed simple GRUB config pointing straight to our copied kernel
-ROOT_UUID="$(blkid -s UUID -o value "$AIMODEL_DEV")"
 cat > "$TARGET/boot/grub/grub.cfg" <<EOF
 set default=0
 set timeout=5
@@ -305,16 +345,69 @@ menuentry "Windows Boot Manager" {
 EOF
 fi
 
-echo "[6/6] Syncing disk..."
+# Also drop a forwarding grub.cfg right next to grubx64.efi as a second safety net
+cat > "$TARGET/boot/efi/EFI/E41_AI_OS/grub.cfg" <<EOF
+search --no-floppy --fs-uuid --set=root $ROOT_UUID
+set prefix=(\$root)/boot/grub
+configfile \$prefix/grub.cfg
+EOF
+
+# Keep Windows Boot Manager as #1 in UEFI BootOrder and put E41_AI_OS at #2!
+if [ "$GRUB_NVRAM_OK" = "1" ]; then
+  python3 - <<'PY_REORDER' || true
+import re
+import subprocess
+
+res = subprocess.run(["efibootmgr"], capture_output=True, text=True)
+if res.returncode != 0:
+    raise SystemExit(0)
+
+out = res.stdout
+win_id = None
+e41_id = None
+cur_order = []
+
+for line in out.splitlines():
+    m = re.match(r"^Boot([0-9A-Fa-f]{4})\*?\s+(.+)$", line.strip())
+    if m:
+        bid, label = m.group(1).upper(), m.group(2).lower()
+        if "windows boot manager" in label and win_id is None:
+            win_id = bid
+        if "e41_ai_os" in label and e41_id is None:
+            e41_id = bid
+    mo = re.match(r"^BootOrder:\s*(.+)$", line.strip())
+    if mo:
+        cur_order = [x.strip().upper() for x in mo.group(1).split(",") if x.strip()]
+
+if win_id and e41_id:
+    new_order = [win_id, e41_id] + [x for x in cur_order if x not in (win_id, e41_id)]
+    subprocess.run(["efibootmgr", "-o", ",".join(new_order)], check=False)
+PY_REORDER
+fi
+
+echo ""
+echo "Verified UEFI Boot Entries:"
+efibootmgr | head -n 12 || true
+
+echo ""
+echo "[6/6] Syncing disk & finishing..."
 sync
 
-# Clean unmount happens via trap
 echo ""
-echo "========================================"
-echo "  INSTALL 100% SUCCESS!"
-echo "========================================"
-echo "1. Ippo laptop-a Shutdown / Reboot pannunga."
-echo "2. Pendrive-a veliya eduthudunga!"
-echo "3. Boot menu-la 'E41 AI OS' matrum 'Windows Boot Manager' rendume varum!"
-echo "4. Lenovo-la direct-a Windows boot aana, F12 azhuthi 'E41_AI_OS' select pannunga."
+if [ "$GRUB_NVRAM_OK" = "1" ]; then
+  echo "========================================"
+  echo "  INSTALL 100% SUCCESS!"
+  echo "========================================"
+  echo "1. Ippo laptop-a Shutdown / Reboot pannunga."
+  echo "2. Pendrive-a (Ventoy) veliya eduthudunga!"
+  echo "3. Normal-a ON pannina WINDOWS #1-a boot aagum."
+  echo "4. Linux venumna BIOS / F12 Boot Menu-la 'E41_AI_OS' select pannunga!"
+else
+  echo "========================================"
+  echo "  FILES COPIED (BIOS entry check venum)"
+  echo "========================================"
+  echo "EFI file /EFI/E41_AI_OS/grubx64.efi copy aayiduchu,"
+  echo "aana BIOS NVRAM entry auto-add aagala."
+  echo "BIOS-la 'Add Boot Option' -> /EFI/E41_AI_OS/grubx64.efi select pannalam."
+fi
 echo ""

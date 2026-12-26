@@ -2,6 +2,7 @@
 import getpass
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -549,31 +550,34 @@ def run_chat(model: dict, model_path: Path, data_root: Path):
         "--top-p", str(settings.get("top_p", 0.9)),
     ]
 
-    # Interactive conversation flag
-    if "--conversation" in help_text or "-cnv" in help_text:
+    def has_flag(flag: str) -> bool:
+        return bool(re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", help_text))
+
+    # Interactive conversation flag (avoid false match with --no-cnv)
+    if has_flag("--conversation") or has_flag("-cnv"):
         cmd.append("-cnv")
-    elif "-i" in help_text:
+    elif has_flag("-i") and not has_flag("--no-conversation"):
         cmd.append("-i")
 
     # System prompt flag (varies across llama.cpp versions)
-    if "--system-prompt" in help_text:
+    if has_flag("--system-prompt"):
         cmd += ["--system-prompt", sys_prompt]
-    elif "-sys" in help_text:
+    elif has_flag("-sys"):
         cmd += ["-sys", sys_prompt]
 
     # Thinking ON / OFF toggle (prevents slow thinking output on Gemma 4 / Qwen 3)
     thinking_on = bool(settings.get("thinking", False))
     if not thinking_on:
-        if "--reasoning-budget" in help_text:
+        if has_flag("--reasoning-budget"):
             cmd += ["--reasoning-budget", "0"]
-        elif "--reasoning" in help_text:
+        elif has_flag("--reasoning"):
             cmd += ["--reasoning", "off"]
-        if "--chat-template-kwargs" in help_text:
+        if has_flag("--chat-template-kwargs"):
             cmd += ["--chat-template-kwargs", '{"enable_thinking":false}']
     else:
-        if "--reasoning" in help_text:
+        if has_flag("--reasoning"):
             cmd += ["--reasoning", "on"]
-        if "--chat-template-kwargs" in help_text:
+        if has_flag("--chat-template-kwargs"):
             cmd += ["--chat-template-kwargs", '{"enable_thinking":true}']
 
     clear()

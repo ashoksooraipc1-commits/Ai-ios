@@ -96,8 +96,11 @@ apt-get install -y --no-install-recommends \
   libstdc++6 \
   libssl3 \
   grub-pc-bin \
+  grub-efi-amd64 \
   grub-efi-amd64-bin \
+  grub2-common \
   grub-common \
+  initramfs-tools \
   efibootmgr \
   rsync \
   os-prober \
@@ -113,6 +116,20 @@ passwd -d root
 
 # Enable NetworkManager only (keep RAM usage ultra-low)
 systemctl enable NetworkManager.service || true
+
+# Verify required installer tools actually exist before packing ISO
+export PATH="/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+for req_bin in grub-install efibootmgr mkfs.ext4 blkid rsync; do
+  if ! command -v "$req_bin" >/dev/null 2>&1; then
+    echo "FATAL: Required tool missing in ISO rootfs: $req_bin"
+    exit 1
+  fi
+done
+if ! command -v ntfs-3g >/dev/null 2>&1 && ! command -v mount.ntfs-3g >/dev/null 2>&1; then
+  echo "FATAL: Required tool missing in ISO rootfs: ntfs-3g"
+  exit 1
+fi
+echo "Verified installer tools: grub-install ($(command -v grub-install)), efibootmgr, mkfs.ext4, blkid, rsync, ntfs-3g"
 
 # Clean apt caches to keep ISO small
 apt-get clean
