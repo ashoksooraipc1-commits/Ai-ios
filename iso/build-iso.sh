@@ -98,6 +98,8 @@ apt-get install -y --no-install-recommends \
   grub-pc-bin \
   grub-efi-amd64-bin \
   grub-common \
+  efibootmgr \
+  rsync \
   os-prober \
   firmware-linux-free \
   firmware-linux-nonfree \
@@ -128,6 +130,7 @@ chroot "$ROOTFS" ldconfig || true
 # Copy rootfs overlay (scripts, configs, auto-login profile)
 cp -a "$SCRIPT_DIR/rootfs/." "$ROOTFS/"
 chmod +x "$ROOTFS/usr/local/bin/ai-mount-aimodel"
+chmod +x "$ROOTFS/usr/local/bin/ai-install-aimodel"
 chmod +x "$ROOTFS/usr/local/bin/ai-menu.py"
 
 # Unmount chroot virtual filesystems before packing squashfs

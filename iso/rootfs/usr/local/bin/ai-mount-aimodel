@@ -13,6 +13,14 @@ log() {
 
 mkdir -p "$MOUNT_DIR"
 
+# Running from installed SSD OS (root itself is the 30 GB aimodel partition)?
+if [ -f /etc/e41-installed ]; then
+  mkdir -p "$MOUNT_DIR/models" "$MOUNT_DIR/config"
+  echo "Installed on aimodel SSD" > "$DEV_FILE"
+  log "OK: Running directly from installed aimodel SSD."
+  exit 0
+fi
+
 # Already mounted?
 if mountpoint -q "$MOUNT_DIR"; then
   mkdir -p "$MOUNT_DIR/models" "$MOUNT_DIR/config"

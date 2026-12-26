@@ -1,0 +1,320 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+if [ "$(id -u)" -ne 0 ]; then
+  echo "ERROR: Root permission thevai."
+  exit 1
+fi
+
+if [ -f /etc/e41-installed ]; then
+  echo "========================================"
+  echo "  ALREADY INSTALLED!"
+  echo "========================================"
+  echo "Indha OS already 'aimodel' SSD-la install aayiduchu."
+  echo "Pendrive illamale direct-a boot panna mudiyum."
+  exit 0
+fi
+
+clear
+echo "========================================"
+echo "  INSTALL E41 AI OS TO 'aimodel' (30GB)"
+echo "========================================"
+echo ""
+
+# 1. Check UEFI vs Legacy BIOS
+if [ ! -d /sys/firmware/efi ]; then
+  echo "ERROR: Laptop UEFI mode-la boot aagala (Legacy BIOS detected)."
+  echo "BIOS-la UEFI mode ON pannitu Ventoy-la boot pannunga."
+  exit 1
+fi
+
+# 2. Strictly locate ONLY the partition labeled "aimodel" (case-insensitive)
+AIMODEL_DEV=""
+while IFS= read -r dev; do
+  [ -b "$dev" ] || continue
+  lbl="$(blkid -s LABEL -o value "$dev" 2>/dev/null || true)"
+  lbl_lower="$(echo "$lbl" | tr '[:upper:]' '[:lower:]')"
+  if [ "$lbl_lower" = "aimodel" ]; then
+    AIMODEL_DEV="$dev"
+    break
+  fi
+done < <(lsblk -lnpo NAME,TYPE | awk '$2=="part"{print $1}')
+
+if [ -z "$AIMODEL_DEV" ]; then
+  echo "ERROR: 'aimodel' partition kidaikkala!"
+  echo "Windows Disk Management-la 30 GB partition-ku 'aimodel' nu peru vainga."
+  exit 1
+fi
+
+# Safety guard: check size is at least 15 GB so we never touch a tiny system partition
+AIMODEL_BYTES="$(lsblk -bnro SIZE "$AIMODEL_DEV" 2>/dev/null || echo 0)"
+AIMODEL_GB="$((AIMODEL_BYTES / 1024 / 1024 / 1024))"
+if [ "$AIMODEL_GB" -lt 15 ]; then
+  echo "ERROR: '$AIMODEL_DEV' size romba chinnadhu (${AIMODEL_GB} GB)."
+  echo "Safety-kaga install stop pannitom."
+  exit 1
+fi
+
+# 3. Locate the EFI System Partition (vfat, usually sda1 100M) on the SAME disk as aimodel
+PARENT_DISK="/dev/$(lsblk -no PKNAME "$AIMODEL_DEV" | head -n1)"
+EFI_DEV=""
+while IFS= read -r dev; do
+  [ -b "$dev" ] || continue
+  [ "$dev" = "$AIMODEL_DEV" ] && continue
+  ptype="$(blkid -s TYPE -o value "$dev" 2>/dev/null || true)"
+  parttype="$(lsblk -no PARTTYPE "$dev" 2>/dev/null | tr '[:upper:]' '[:lower:]' || true)"
+  if [ "$ptype" = "vfat" ] && [ "$parttype" = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b" ]; then
+    EFI_DEV="$dev"
+    break
+  fi
+done < <(lsblk -lnpo NAME,TYPE "$PARENT_DISK" | awk '$2=="part"{print $1}')
+
+# Fallback: first vfat partition <= 1GB on same disk
+if [ -z "$EFI_DEV" ]; then
+  while IFS= read -r dev; do
+    [ -b "$dev" ] || continue
+    [ "$dev" = "$AIMODEL_DEV" ] && continue
+    ptype="$(blkid -s TYPE -o value "$dev" 2>/dev/null || true)"
+    sz="$(lsblk -bnro SIZE "$dev" 2>/dev/null || echo 0)"
+    if [ "$ptype" = "vfat" ] && [ "$sz" -le 1073741824 ]; then
+      EFI_DEV="$dev"
+      break
+    fi
+  done < <(lsblk -lnpo NAME,TYPE "$PARENT_DISK" | awk '$2=="part"{print $1}')
+fi
+
+if [ -z "$EFI_DEV" ]; then
+  echo "ERROR: Windows EFI boot partition (vfat 100M) $PARENT_DISK la kidaikkala."
+  echo "Windows boot-a safe-a vachuka install stop pannitom."
+  exit 1
+fi
+
+# 4. Find live kernel and initrd
+LIVE_MEDIUM=""
+for candidate in /usr/lib/live/mount/medium /run/live/medium /lib/live/mount/medium; do
+  if [ -f "$candidate/live/vmlinuz" ] && [ -f "$candidate/live/initrd" ]; then
+    LIVE_MEDIUM="$candidate"
+    break
+  fi
+done
+
+if [ -z "$LIVE_MEDIUM" ]; then
+  echo "ERROR: Live boot kernel/initrd path kidaikkala."
+  exit 1
+fi
+
+# Show exact safety plan in Tanglish + English
+echo "Target OS Partition  : $AIMODEL_DEV (${AIMODEL_GB} GB, label: aimodel) -> FORMAT as ext4"
+echo "EFI Boot Partition   : $EFI_DEV (FORMAT PANNAMAATTOM — Windows safe!)"
+echo "Windows C: / D:      : THODAVE MAATTOM (100% Safe)"
+echo ""
+echo "Mukkiyamaana Kurippu (Warning):"
+echo "  1. '$AIMODEL_DEV' partition-la ippo irukura files (models irundhaa)"
+echo "     format aagum. Config/Wi-Fi password naanga auto-backup eduthuduvom."
+echo "  2. Windows C:, D:, EFI ellame 100% safe-a irukkum."
+echo "  3. Dual-boot GRUB menu varum: E41 AI OS matrum Windows rendume irukkum!"
+echo ""
+read -r -p "Install start panna 'YES' nu capital letters-la type pannunga: " CONFIRM
+if [ "$CONFIRM" != "YES" ]; then
+  echo ""
+  echo "Cancelled! Oru file kooda maathala."
+  exit 0
+fi
+
+# 5. Backup small config folder (Wi-Fi password, prompt, settings)
+BACKUP_DIR="/tmp/e41-cfg-backup"
+rm -rf "$BACKUP_DIR"
+if [ -d /mnt/aimodel/config ]; then
+  echo ""
+  echo "[1/6] Saving Wi-Fi password & settings backup..."
+  cp -a /mnt/aimodel/config "$BACKUP_DIR" || true
+fi
+
+# Unmount /mnt/aimodel before formatting
+if mountpoint -q /mnt/aimodel; then
+  umount /mnt/aimodel || umount -l /mnt/aimodel
+fi
+
+TARGET="/tmp/e41-target"
+mkdir -p "$TARGET"
+
+cleanup_target() {
+  for mp in dev/pts dev proc sys/firmware/efi/efivars sys boot/efi; do
+    if mountpoint -q "$TARGET/$mp"; then
+      umount -lf "$TARGET/$mp" || true
+    fi
+  done
+  if mountpoint -q "$TARGET"; then
+    umount -lf "$TARGET" || true
+  fi
+}
+trap cleanup_target EXIT
+
+# 6. Format ONLY the aimodel partition as ext4 (keep label "aimodel")
+echo "[2/6] Formatting ONLY $AIMODEL_DEV as ext4 (label: aimodel)..."
+mkfs.ext4 -F -L aimodel "$AIMODEL_DEV"
+
+mount "$AIMODEL_DEV" "$TARGET"
+mkdir -p "$TARGET/boot/efi" "$TARGET/mnt/aimodel/models" "$TARGET/mnt/aimodel/config"
+
+# 7. Copy OS files to SSD
+echo "[3/6] Copying E41 AI OS files to SSD (1-2 nimisham aagum)..."
+if command -v rsync >/dev/null 2>&1; then
+  rsync -aHAX --numeric-ids \
+    --exclude='/proc/*' \
+    --exclude='/sys/*' \
+    --exclude='/dev/*' \
+    --exclude='/run/*' \
+    --exclude='/tmp/*' \
+    --exclude='/mnt/*' \
+    --exclude='/media/*' \
+    --exclude='/usr/lib/live/*' \
+    --exclude='/lib/live/*' \
+    --exclude='/run/live/*' \
+    --exclude='/boot/efi/*' \
+    / "$TARGET/"
+else
+  # Fallback copy using tar if rsync is missing
+  tar --one-file-system \
+    --exclude='./proc/*' \
+    --exclude='./sys/*' \
+    --exclude='./dev/*' \
+    --exclude='./run/*' \
+    --exclude='./tmp/*' \
+    --exclude='./mnt/*' \
+    --exclude='./media/*' \
+    --exclude='./usr/lib/live/*' \
+    --exclude='./lib/live/*' \
+    --exclude='./run/live/*' \
+    --exclude='./boot/efi/*' \
+    -cpf - -C / . | tar -xpf - -C "$TARGET"
+fi
+
+# Ensure essential empty runtime directories exist
+mkdir -p "$TARGET/proc" "$TARGET/sys" "$TARGET/dev" "$TARGET/dev/pts" "$TARGET/run" "$TARGET/tmp" "$TARGET/mnt/aimodel/models" "$TARGET/mnt/aimodel/config" "$TARGET/boot/efi"
+chmod 1777 "$TARGET/tmp"
+
+# Copy kernel & initrd from live medium
+echo "[4/6] Copying Linux kernel & saving fstab..."
+cp "$LIVE_MEDIUM/live/vmlinuz" "$TARGET/boot/vmlinuz-e41"
+cp "$LIVE_MEDIUM/live/initrd" "$TARGET/boot/initrd-e41"
+
+# Mark installed mode so ai-menu saves everything right on /mnt/aimodel (on SSD)
+date -u +%Y-%m-%dT%H:%M:%SZ > "$TARGET/etc/e41-installed"
+
+# Restore backed up Wi-Fi password & settings
+if [ -d "$BACKUP_DIR" ]; then
+  cp -a "$BACKUP_DIR"/. "$TARGET/mnt/aimodel/config/" || true
+fi
+
+# Write clean /etc/fstab (do NOT auto-mount Windows partitions to stay 100% safe)
+EFI_UUID="$(blkid -s UUID -o value "$EFI_DEV")"
+cat > "$TARGET/etc/fstab" <<EOF
+LABEL=aimodel   /           ext4    defaults,noatime          0 1
+UUID=$EFI_UUID  /boot/efi   vfat    defaults,noauto,nofail    0 2
+EOF
+
+# 8. Mount EFI (without formatting!) and install GRUB dual-boot
+echo "[5/6] Installing GRUB dual-boot menu (Windows safe)..."
+mount "$EFI_DEV" "$TARGET/boot/efi"
+mount --bind /dev "$TARGET/dev"
+mount --bind /dev/pts "$TARGET/dev/pts"
+mount -t proc proc "$TARGET/proc"
+mount -t sysfs sysfs "$TARGET/sys"
+if [ -d /sys/firmware/efi/efivars ]; then
+  mount --bind /sys/firmware/efi/efivars "$TARGET/sys/firmware/efi/efivars" || true
+fi
+
+# Configure GRUB menu: clean black theme, Windows + E41 AI OS
+cat > "$TARGET/etc/default/grub" <<'EOF'
+GRUB_DEFAULT=0
+GRUB_TIMEOUT=5
+GRUB_DISTRIBUTOR="E41 AI OS"
+GRUB_CMDLINE_LINUX_DEFAULT="quiet loglevel=3 vt.global_cursor_default=1 console=tty1"
+GRUB_CMDLINE_LINUX=""
+GRUB_DISABLE_OS_PROBER=false
+EOF
+
+# Add guaranteed Windows Boot Manager menu entry if Microsoft EFI exists
+if [ -f "$TARGET/boot/efi/EFI/Microsoft/Boot/bootmgfw.efi" ]; then
+  cat > "$TARGET/etc/grub.d/40_custom" <<EOF
+#!/bin/sh
+exec tail -n +3 \$0
+menuentry "Windows Boot Manager" --class windows --class os {
+    insmod part_gpt
+    insmod fat
+    insmod chain
+    search --no-floppy --fs-uuid --set=root $EFI_UUID
+    chainloader /EFI/Microsoft/Boot/bootmgfw.efi
+}
+EOF
+  chmod +x "$TARGET/etc/grub.d/40_custom"
+fi
+
+# Install GRUB into /EFI/E41_AI_OS (never touches /EFI/Microsoft)
+chroot "$TARGET" grub-install \
+  --target=x86_64-efi \
+  --efi-directory=/boot/efi \
+  --bootloader-id=E41_AI_OS \
+  --recheck || {
+    echo "NOTE: efibootmgr NVRAM update fail aana fallback copy pannrom..."
+    chroot "$TARGET" grub-install \
+      --target=x86_64-efi \
+      --efi-directory=/boot/efi \
+      --bootloader-id=E41_AI_OS \
+      --no-nvram \
+      --recheck
+  }
+
+# Write guaranteed simple GRUB config pointing straight to our copied kernel
+ROOT_UUID="$(blkid -s UUID -o value "$AIMODEL_DEV")"
+cat > "$TARGET/boot/grub/grub.cfg" <<EOF
+set default=0
+set timeout=5
+
+set menu_color_normal=light-gray/black
+set menu_color_highlight=white/dark-gray
+
+menuentry "E41 AI OS — Black Terminal Menu (Tanglish)" {
+    insmod part_gpt
+    insmod ext2
+    search --no-floppy --fs-uuid --set=root $ROOT_UUID
+    linux /boot/vmlinuz-e41 root=UUID=$ROOT_UUID rw quiet loglevel=3 vt.global_cursor_default=1 console=tty1
+    initrd /boot/initrd-e41
+}
+
+menuentry "E41 AI OS — Safe Graphics (nomodeset)" {
+    insmod part_gpt
+    insmod ext2
+    search --no-floppy --fs-uuid --set=root $ROOT_UUID
+    linux /boot/vmlinuz-e41 root=UUID=$ROOT_UUID rw nomodeset quiet loglevel=3 console=tty1
+    initrd /boot/initrd-e41
+}
+EOF
+
+if [ -f "$TARGET/boot/efi/EFI/Microsoft/Boot/bootmgfw.efi" ]; then
+  cat >> "$TARGET/boot/grub/grub.cfg" <<EOF
+
+menuentry "Windows Boot Manager" {
+    insmod part_gpt
+    insmod fat
+    insmod chain
+    search --no-floppy --fs-uuid --set=root $EFI_UUID
+    chainloader /EFI/Microsoft/Boot/bootmgfw.efi
+}
+EOF
+fi
+
+echo "[6/6] Syncing disk..."
+sync
+
+# Clean unmount happens via trap
+echo ""
+echo "========================================"
+echo "  INSTALL 100% SUCCESS!"
+echo "========================================"
+echo "1. Ippo laptop-a Shutdown / Reboot pannunga."
+echo "2. Pendrive-a veliya eduthudunga!"
+echo "3. Boot menu-la 'E41 AI OS' matrum 'Windows Boot Manager' rendume varum!"
+echo "4. Lenovo-la direct-a Windows boot aana, F12 azhuthi 'E41_AI_OS' select pannunga."
+echo ""

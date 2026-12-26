@@ -109,7 +109,7 @@ export default function TerminalSimulator() {
                 { num: '2', label: 'Models & Chat', hint: '5 models + download', target: 'models' as Screen },
                 { num: '3', label: 'Settings', hint: 'Thinking / Prompt / Top-K / Top-P', target: 'settings' as Screen },
                 { num: '4', label: 'Status', hint: 'RAM / CPU / Process', target: 'status' as Screen },
-                { num: '5', label: 'Install & Safe Guide', hint: 'aimodel 30 GB / Dual-boot', target: 'install' as Screen },
+                { num: '5', label: "Install to 'aimodel'", hint: '30 GB Dual-Boot SSD', target: 'install' as Screen },
               ].map((item) => (
                 <button
                   key={item.num}
@@ -350,22 +350,23 @@ export default function TerminalSimulator() {
         {screen === 'install' && (
           <div className="space-y-3 text-xs leading-relaxed">
             <div className="border-b border-white/[0.12] pb-2 text-sm text-white font-semibold">
-              INSTALL &amp; SAFE GUIDE (aimodel 30 GB)
+              INSTALL TO &apos;aimodel&apos; (30 GB Dual-Boot)
             </div>
-            <p className="text-neutral-300">
-              1. Pendrive-la irundhu safe-a boot aagum — Windows C: drive matrum D: drive 100% safe, thodave illa.
-            </p>
-            <p className="text-neutral-300">
-              2. Windows Disk Management-la C: drive-la irundhu 30 GB pirichu, NTFS format panni{' '}
-              <span className="text-emerald-400">aimodel</span> (all small letters, no space) nu peru vainga.
-            </p>
-            <p className="text-neutral-300">
-              3. Download panna models, Wi-Fi password, settings ellame{' '}
-              <span className="text-white">/mnt/aimodel</span> la save aagum — reboot pannalum azhiyadhu.
-            </p>
-            <p className="text-neutral-400 pt-1">
-              Note: Real menu shows live <span className="text-white">lsblk</span> partition table and UEFI / Legacy BIOS detection.
-            </p>
+            <div className="space-y-1 text-neutral-300 font-mono">
+              <div>Boot Mode     : UEFI</div>
+              <div>Target OS     : /dev/sda4 (30 GB, label: aimodel) -&gt; ext4</div>
+              <div>EFI Partition : /dev/sda1 (100 MB vfat — FORMAT PANNAMAATTOM)</div>
+              <div>Windows C:/D: : 100% Safe — thodave maattom</div>
+            </div>
+            <div className="pt-2 border-t border-white/[0.08] space-y-1 text-neutral-300">
+              <div>
+                <span className="text-emerald-400 mr-2">1.</span>
+                INSTALL E41 AI OS to &apos;aimodel&apos; (Type YES to confirm)
+              </div>
+              <div className="text-neutral-400 pl-5">
+                Install mudinjadhum pendrive veliya eduthudalaam — GRUB boot menu-la E41 AI OS + Windows Boot Manager rendume varum!
+              </div>
+            </div>
           </div>
         )}
 

@@ -2,6 +2,7 @@ import buildIsoYml from '../../.github/workflows/build-iso.yml?raw';
 import buildLlamaSh from '../../iso/build-llama.sh?raw';
 import buildIsoSh from '../../iso/build-iso.sh?raw';
 import mountScript from '../../iso/rootfs/usr/local/bin/ai-mount-aimodel?raw';
+import installScript from '../../iso/rootfs/usr/local/bin/ai-install-aimodel?raw';
 import menuScript from '../../iso/rootfs/usr/local/bin/ai-menu.py?raw';
 import modelsRaw from '../../iso/rootfs/etc/ai-os/models.json?raw';
 import defaultSettingsRaw from '../../iso/rootfs/etc/ai-os/default_settings.json?raw';
@@ -75,6 +76,12 @@ export const REPO_FILES: RepoFileEntry[] = [
     label: 'ai-mount-aimodel',
     note: 'Safe case-insensitive auto-mounter for the aimodel NTFS partition',
     content: mountScript,
+  },
+  {
+    path: 'iso/rootfs/usr/local/bin/ai-install-aimodel',
+    label: 'ai-install-aimodel',
+    note: 'Safe UEFI dual-boot installer targeting ONLY the 30 GB aimodel partition',
+    content: installScript,
   },
   {
     path: 'iso/rootfs/usr/local/bin/ai-menu.py',
